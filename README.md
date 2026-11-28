@@ -221,37 +221,23 @@ python geocode_permits.py
 
 ## 🚂 Railway Deployment
 
-### Current Railway Services
+### Deployed services
 
-| Service | Type | Config File | Schedule | Purpose |
-|---------|------|-------------|----------|---------|
-| **DOB-Dashboard** | Web App | `dashboard_html/railway.json` | Always On | Dashboard (leads.installersny.com) |
-| **Postgres** | Database | - | Always On | PostgreSQL database |
-| **Building-Enrichment-Pipeline** | Cron | `railway.enrichment.json` | Daily 3 AM | Master pipeline (all 4 steps) |
+Both environments deploy application code from `railway-unified-2026-11`. Changes to this branch can deploy to production immediately. Postgres uses Railway's PostgreSQL 17 image and has a separate volume and credentials in each environment.
 
-### Setup New Enrichment Pipeline Service
+| Environment | Service | Entry point | Operation |
+|---|---|---|---|
+| Production | DOB-Dashboard | Gunicorn in `dashboard_html/` | Web dashboard |
+| Production | Get-Permits-API-CRON | `run_permit_intelligence_cron.py` | Daily at 01:00 UTC |
+| Production | Building-Enrichment-Flow-Cron | `run_enrichment_pipeline.py` | Daily at 03:00 UTC |
+| Production | Mobile-Number-Check-Cron | `update_phone_types.py` | On demand, uses paid Twilio Lookup |
+| Staging | NYC-DOB-permit-search-and-parse | Gunicorn in `dashboard_html/` | Staging web dashboard |
 
-#### Option A: Replace Existing Geocode Service (Recommended)
+The schedules and commands for the two scheduled jobs are in `railway.permit_scraper.json` and `railway.enrichment.json`. On-demand phone validation uses `railway.cron.json` and the service start command. Each dashboard serves `/api/health`, which returns HTTP 503 when its database connection fails.
 
-1. Go to Railway → `Geocode-Properties-CRON` service
-2. **Settings** → **Config File Path**
-3. Change from `railway.geocode.json` to `railway.enrichment.json`
-4. Done! Service now runs full pipeline instead of just geocoding
+### Environment variables
 
-#### Option B: Create New Service
-
-1. Railway → Your Project → **"+ Create"**
-2. Select **"GitHub Repo"** → `NYC-DOB-permit-search-and-parse`
-3. Click on service → **Settings**
-4. **Service Name**: `Building-Enrichment-Pipeline`
-5. **Config File Path**: `railway.enrichment.json`
-6. **Variables**: Add reference to `Postgres.DATABASE_URL`
-7. **Cron Schedule**: `0 3 * * *` (daily at 3 AM UTC)
-
-### Environment Variables (Railway)
-
-Railway automatically provides:
-- `DATABASE_URL` (from PostgreSQL service)
+Reference the Postgres service in the same environment. Use `DATABASE_URL` or the existing `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` settings expected by the service.
 
 Optional performance tuning:
 - `BUILDING_BATCH_SIZE=500`
@@ -452,12 +438,6 @@ purchase_date, purchase_price, mortgage_amount  -- ACRIS
 ---
 
 ## 🎯 Quick Reference
-
-### Cron Schedules
-- `0 3 * * *` - Daily at 3 AM
-- `0 */6 * * *` - Every 6 hours
-- `0 3 * * 0` - Weekly (Sunday 3 AM)
-- `*/30 * * * *` - Every 30 minutes
 
 ### API Endpoints
 - PLUTO: `https://data.cityofnewyork.us/resource/64uk-42ks.json`

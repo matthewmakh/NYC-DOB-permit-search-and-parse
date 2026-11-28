@@ -79,7 +79,7 @@ class PostgreSQLFilterTests(unittest.TestCase):
         text_fields = '''bbl address borough borough_code current_owner_name owner_name_rpad owner_name_hpd
             building_class sale_buyer_primary sale_seller_primary mortgage_lender_primary
             sos_principal_name sos_principal_title sos_entity_name hpd_agent_name hpd_site_manager_name
-            sos_principal_street ecb_respondent_address sale_crfn hpd_registration_id'''.split()
+            sos_principal_street ecb_respondent_address sale_crfn hpd_registration_id zip_code'''.split()
         number_fields = '''total_units residential_units building_sqft year_built year_altered
             assessed_land_value assessed_total_value sale_price mortgage_amount financing_ratio
             hpd_open_violations hpd_total_complaints acris_deed_count acris_mortgage_count
@@ -89,7 +89,7 @@ class PostgreSQLFilterTests(unittest.TestCase):
         definitions += ['sale_recorded_date date', 'sale_date date', 'last_updated timestamp', 'is_cash_purchase boolean',
                         'enriched_phones jsonb', 'enriched_emails jsonb']
         cur.execute('CREATE TEMP TABLE buildings (' + ','.join(definitions) + ')')
-        cur.execute('CREATE TEMP TABLE permits (bbl text, filing_date date, issue_date date)')
+        cur.execute('CREATE TEMP TABLE permits (bbl text, filing_date date, issue_date date, zip_code text)')
         cur.execute('CREATE TEMP TABLE user_enrichments (user_id integer, building_id integer)')
         cur.execute('CREATE TEMP TABLE crm_owner_research (team_id int, bbl text, name_key text, status text)')
         fixtures = [
@@ -107,7 +107,7 @@ class PostgreSQLFilterTests(unittest.TestCase):
                 sos_principal_name, sos_principal_title, sos_entity_name, bbl, address, sale_date)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'2026-01-01')''',
                 row + (str(1000000000 + row[0]), f'{row[0]} TEST STREET'))
-        cur.execute("INSERT INTO permits VALUES ('1000000002', CURRENT_DATE, CURRENT_DATE)")
+        cur.execute("INSERT INTO permits VALUES ('1000000002', CURRENT_DATE, CURRENT_DATE, '11432')")
         cur.close()
 
         @contextmanager
@@ -174,6 +174,11 @@ class PostgreSQLFilterTests(unittest.TestCase):
                                  'has_person_owner=true&fields=bbl')
         paid_rows = list(csv.DictReader(StringIO(response.get_data(as_text=True))))
         self.assertEqual({row['BBL'] for row in paid_rows}, {row['BBL'] for row in rows})
+
+    def test_export_zip_falls_back_to_permit(self):
+        response = self.call(self.app.api_properties_export, 'with_permits=true&fields=bbl,zip_code')
+        rows = list(csv.DictReader(StringIO(response.get_data(as_text=True))))
+        self.assertEqual(rows, [{'BBL': '1000000002', 'Zip Code': '11432'}])
 
     def test_combination_and_empty_results(self):
         query = 'has_person_owner=true&with_permits=true'

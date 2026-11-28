@@ -5375,11 +5375,19 @@ def api_properties_export():
                 request.args, sort_columns, 'sale_date', sort_order)
             
             # Query properties (max 10,000)
+            zip_select = ""
+            if 'zip_code' in requested_fields:
+                zip_select = """COALESCE(NULLIF(b.zip_code, ''), (
+                    SELECT p.zip_code FROM permits p WHERE p.bbl = b.bbl
+                    AND NULLIF(p.zip_code, '') IS NOT NULL
+                    ORDER BY p.issue_date DESC NULLS LAST, p.zip_code LIMIT 1
+                )) AS zip_code,"""
             query = f"""
                 SELECT 
                     b.id,
                     b.bbl,
                     b.address,
+                    {zip_select}
                     LEFT(b.bbl, 1) as borough_code,
                     b.building_class,
                     b.year_built,
@@ -5549,7 +5557,7 @@ def api_properties_export():
                     '1': 'Manhattan', '2': 'Bronx', '3': 'Brooklyn', 
                     '4': 'Queens', '5': 'Staten Island'
                 }.get(p['borough_code'], '')),
-                'zip_code': ('Zip Code', lambda p: ''),  # Not in current query
+                'zip_code': ('Zip Code', lambda p: p.get('zip_code') or ''),
                 'building_class': ('Building Class', lambda p: p['building_class'] or ''),
                 'year_built': ('Year Built', lambda p: p['year_built'] or ''),
                 'units': ('Units', lambda p: p['units'] or ''),
