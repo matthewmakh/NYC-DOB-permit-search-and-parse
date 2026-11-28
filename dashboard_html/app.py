@@ -12,6 +12,7 @@ from psycopg2 import pool
 from psycopg2.extras import RealDictCursor
 import os
 import secrets
+from threading import Lock
 import time
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
@@ -151,6 +152,7 @@ else:
 # Railway free tier supports up to 20 connections total
 # With 2 workers, each gets max 5 connections (2-5 range)
 db_pool = None
+_pool_lock = Lock()
 
 def init_db_pool():
     """Initialize the database connection pool for this worker process.
@@ -170,20 +172,23 @@ def init_db_pool():
     """
     global db_pool
     if db_pool is None:
-        try:
-            print(f"🔌 Creating connection pool to {DB_CONFIG['host']}:{DB_CONFIG['port']}...", flush=True)
-            # Threaded: gunicorn runs gthread workers, so several request
-            # threads hit this pool at once. 8 max × 2 workers = 16
-            # connections, well inside Railway Postgres limits even with
-            # the pipeline connected.
-            db_pool = pool.ThreadedConnectionPool(1, 8, **DB_CONFIG)
-            print(f"✅ Initialized connection pool for worker PID {os.getpid()}", flush=True)
-        except Exception as e:
-            print(f"❌ Failed to create connection pool (will retry per-request): {e}", flush=True)
-            import traceback
-            traceback.print_exc()
-            db_pool = None
-            return None
+        with _pool_lock:
+            if db_pool is not None:
+                return db_pool
+            try:
+                print(f"🔌 Creating connection pool to {DB_CONFIG['host']}:{DB_CONFIG['port']}...", flush=True)
+                # Threaded: gunicorn runs gthread workers, so several request
+                # threads hit this pool at once. 8 max × 2 workers = 16
+                # connections, well inside Railway Postgres limits even with
+                # the pipeline connected.
+                db_pool = pool.ThreadedConnectionPool(1, 8, **DB_CONFIG)
+                print(f"✅ Initialized connection pool for worker PID {os.getpid()}", flush=True)
+            except Exception as e:
+                print(f"❌ Failed to create connection pool (will retry per-request): {e}", flush=True)
+                import traceback
+                traceback.print_exc()
+                db_pool = None
+                return None
         # One-off, idempotent: ensure bulk_enrich_jobs table exists and any
         # interrupted jobs can recover their durable progress.
         try:
@@ -255,52 +260,22 @@ def get_db_connection():
         # Pool creation failed (database down/saturated). Fail this request
         # fast with a clear reason; the next request retries the pool.
         raise RuntimeError('database unavailable — connection pool could not be created')
+    conn = db_pool.getconn()
     try:
-        conn = db_pool.getconn()
-        # Test if connection is valid
-        if conn.closed:
-            # Connection is closed, try to get a new one
-            db_pool.putconn(conn, close=True)
-            conn = db_pool.getconn()
-        else:
-            # Test connection with a simple query
-            try:
-                with conn.cursor() as cur:
-                    cur.execute("SELECT 1")
-            except Exception:
-                # Connection is stale, close it and get a new one
-                try:
-                    db_pool.putconn(conn, close=True)
-                except:
-                    pass
-                conn = db_pool.getconn()
-        return conn
-    except Exception as e:
-        print(f"❌ Error getting connection from pool: {e}", flush=True)
-        import traceback
-        traceback.print_exc()
-        # If pool is having issues, try to recreate it
-        try:
-            db_pool = None
-            init_db_pool()
-            return db_pool.getconn()
-        except Exception as e2:
-            print(f"❌ Failed to recreate pool: {e2}", flush=True)
-            traceback.print_exc()
-            raise
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+    except (psycopg2.InterfaceError, psycopg2.OperationalError):
+        db_pool.putconn(conn, close=True)
+        return db_pool.getconn()
+    except Exception:
+        db_pool.putconn(conn, close=True)
+        raise
+    return conn
 
 
 def return_db_connection(conn):
-    """Return a connection to the pool"""
-    if conn and db_pool:
-        try:
-            # Only return if connection is still valid
-            if not conn.closed:
-                db_pool.putconn(conn)
-            else:
-                print("Connection was closed, not returning to pool")
-        except Exception as e:
-            print(f"Error returning connection to pool: {e}")
+    if conn is not None:
+        db_pool.putconn(conn, close=bool(conn.closed))
 
 
 class DatabaseConnection:
@@ -337,10 +312,7 @@ class DatabaseConnection:
                 else:
                     # Commit on success for write operations
                     # For read operations, this is a no-op
-                    try:
-                        self.conn.commit()
-                    except Exception as e:
-                        print(f"Error committing: {e}")
+                    self.conn.commit()
             finally:
                 # Always try to return connection
                 try:
@@ -1160,9 +1132,9 @@ def health_check():
         with DatabaseConnection() as cur:
             cur.execute("SELECT 1;")
         health_status['database'] = 'connected'
-    except Exception as e:
-        health_status['database'] = 'disconnected'
-        health_status['db_error'] = str(e)
+    except Exception:
+        health_status.update(success=False, status='unhealthy', database='disconnected')
+        return jsonify(health_status), 503
     
     return jsonify(health_status)
 
@@ -5402,14 +5374,6 @@ def api_properties_export():
             order_by_sql = _order_by_sql(
                 request.args, sort_columns, 'sale_date', sort_order)
             
-            # Paid contacts must match both this user and the exported owner.
-            cur.execute("""
-                SELECT building_id, owner_name_searched, enriched_phones, enriched_emails
-                FROM user_enrichments WHERE user_id = %s
-            """, (user_id,))
-            owner_contacts = {(r['building_id'], ' '.join((r['owner_name_searched'] or '').upper().split())): r
-                              for r in cur.fetchall()}
-            
             # Query properties (max 10,000)
             query = f"""
                 SELECT 
@@ -5435,6 +5399,16 @@ def api_properties_export():
             
             cur.execute(query, params)
             properties = cur.fetchall()
+
+            owner_contacts = {}
+            if properties and {'owner_phone', 'owner_email'}.intersection(requested_fields):
+                cur.execute("""
+                    SELECT building_id, owner_name_searched, enriched_phones, enriched_emails
+                    FROM user_enrichments WHERE user_id = %s AND building_id = ANY(%s)
+                """, (user_id, [prop['id'] for prop in properties]))
+                for row in cur.fetchall():
+                    owner_key = ' '.join((row['owner_name_searched'] or '').upper().split())
+                    owner_contacts[row['building_id'], owner_key] = row
 
             requested_fields = address_export_fields(requested_fields)
             if 'owner_address' in requested_fields:

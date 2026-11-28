@@ -79,18 +79,19 @@ class PostgreSQLFilterTests(unittest.TestCase):
         text_fields = '''bbl address borough borough_code current_owner_name owner_name_rpad owner_name_hpd
             building_class sale_buyer_primary sale_seller_primary mortgage_lender_primary
             sos_principal_name sos_principal_title sos_entity_name hpd_agent_name hpd_site_manager_name
-            sos_principal_street ecb_respondent_address'''.split()
+            sos_principal_street ecb_respondent_address sale_crfn hpd_registration_id'''.split()
         number_fields = '''total_units residential_units building_sqft year_built year_altered
             assessed_land_value assessed_total_value sale_price mortgage_amount financing_ratio
             hpd_open_violations hpd_total_complaints acris_deed_count acris_mortgage_count
             acris_total_transactions lot_sqft hpd_total_violations'''.split()
         definitions = ['id integer PRIMARY KEY'] + [f'{f} text' for f in text_fields]
         definitions += [f'{f} numeric' for f in number_fields]
-        definitions += ['sale_date date', 'last_updated timestamp', 'is_cash_purchase boolean',
+        definitions += ['sale_recorded_date date', 'sale_date date', 'last_updated timestamp', 'is_cash_purchase boolean',
                         'enriched_phones jsonb', 'enriched_emails jsonb']
         cur.execute('CREATE TEMP TABLE buildings (' + ','.join(definitions) + ')')
         cur.execute('CREATE TEMP TABLE permits (bbl text, filing_date date, issue_date date)')
         cur.execute('CREATE TEMP TABLE user_enrichments (user_id integer, building_id integer)')
+        cur.execute('CREATE TEMP TABLE crm_owner_research (team_id int, bbl text, name_key text, status text)')
         fixtures = [
             (1, 'EXAMPLE LLC', None, 'JOHN SMITH', 'Registered Agent', 'EXAMPLE LLC'),
             (2, 'EXAMPLE LLC', 'JANE DOE', 'JOHN SMITH', 'Registered Agent', 'EXAMPLE LLC'),
