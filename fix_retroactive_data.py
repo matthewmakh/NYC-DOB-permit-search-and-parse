@@ -243,7 +243,8 @@ def backfill_new_fields(conn, apply_changes):
             from property_source_refresh import source_fields
             from psycopg2.extras import Json
             fields.update(source_fields('hpd', hpd))
-            fields['hpd_owner_contacts'] = Json(fields['hpd_owner_contacts'])
+            if 'hpd_owner_contacts' in fields:
+                fields['hpd_owner_contacts'] = Json(fields['hpd_owner_contacts'])
         if fields:
             set_clause = ', '.join(f"{k} = %s" for k in fields)
             cur.execute(f"UPDATE buildings SET {set_clause} WHERE id = %s",

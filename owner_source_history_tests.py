@@ -174,6 +174,19 @@ class HistoryDatabaseTests(unittest.TestCase):
         self.assertEqual(self.scalar('SELECT kind FROM owner_source_history'), 'baseline')
         self.assertEqual(self.scalar("SELECT snapshot->>'reported_date' FROM owner_source_snapshots"), '2026-01-01')
 
+    def test_ambiguous_registration_updates_only_counts_and_preserves_owner_history(self):
+        self.execute("UPDATE buildings SET owner_name_hpd='PRIOR OWNER', hpd_registration_id='99'")
+        data = dict(hpd_registration_ambiguous=True, hpd_open_complaints=1,
+                    hpd_total_complaints=2, hpd_open_violations=0, hpd_total_violations=3)
+        with patch.object(property_api, 'get_hpd_data_for_bbl', return_value=(data, None)):
+            report = refresh.refresh_property_sources(self.conn, 1, '3012980066', sources=['hpd'])
+        self.assertIn('prior ownership retained', report['hpd'])
+        self.assertEqual(self.scalar('SELECT owner_name_hpd FROM buildings'), 'PRIOR OWNER')
+        self.assertEqual(self.scalar('SELECT hpd_registration_id FROM buildings'), '99')
+        self.assertEqual(self.scalar('SELECT hpd_total_violations FROM buildings'), '3')
+        self.assertEqual(self.scalar('SELECT count(*) FROM owner_source_history'), 0)
+        self.assertTrue(self.scalar("SELECT checked_at IS NOT NULL AND error IS NULL FROM building_source_refresh"))
+
     def test_existing_record_preserved_as_baseline_then_change(self):
         self.execute("UPDATE buildings SET current_owner_name='OLD LLC',pluto_version='25v1'")
         with patch.object(property_api, 'get_pluto_data_for_bbl', return_value=(

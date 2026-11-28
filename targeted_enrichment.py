@@ -344,7 +344,7 @@ def run_enrichment_for_bbls(conn, bbls: Set[str]):
         # HPD
         if not building['owner_name_hpd']:
             hpd_data, _ = get_hpd_data_for_bbl(bbl)
-            if hpd_data:
+            if hpd_data and not hpd_data.get('hpd_registration_ambiguous'):
                 updates['owner_name_hpd'] = hpd_data.get('owner_name')
                 updates['hpd_violations_count'] = hpd_data.get('violations_count')
                 updates['hpd_complaints_count'] = hpd_data.get('complaints_count')

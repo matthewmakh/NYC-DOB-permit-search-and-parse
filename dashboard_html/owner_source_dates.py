@@ -20,7 +20,8 @@ def source_date(value):
 def latest_hpd_registration(rows):
     # EndDate is an expiration date, not when the owner was last reported.
     if len(rows) > 1 and not any(source_date(row.get('lastregistrationdate')) for row in rows):
-        raise ValueError('HPD processed dates are unavailable; cannot select newest registration')
+        # Multiple undated registrations do not establish a current owner.
+        return None
     return max(rows, key=lambda row: (
         source_date(row.get('lastregistrationdate')) or date.min,
         int(row.get('registrationid') or 0)), default=None)

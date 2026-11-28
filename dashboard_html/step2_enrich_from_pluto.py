@@ -199,6 +199,9 @@ def get_hpd_data_for_bbl(bbl):
         })
         time.sleep(API_DELAY)
         registration = latest_hpd_registration(registrations) or {}
+        if registrations and not registration:
+            result['hpd_registration_ambiguous'] = True
+            print(f'HPD lot {bbl}: multiple undated registrations; preserving prior owner evidence', flush=True)
         reg_id = registration.get('registrationid')
         result['hpd_registration_id'] = reg_id
         result['hpd_last_registration_date'] = source_date(registration.get('lastregistrationdate'))

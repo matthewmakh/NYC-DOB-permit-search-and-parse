@@ -30,6 +30,21 @@ class OwnerSourceTests(unittest.TestCase):
                          ('Newest Owner', date(2026, 9, 1)))
         self.assertEqual(client.get_all.call_args_list[1].kwargs['registrationid'], '2')
 
+    def test_ambiguous_hpd_registration_preserves_owner_and_refreshes_counts(self):
+        rows = [dict(registrationid='1'), dict(registrationid='2', registrationenddate='2028-01-01')]
+        client = Mock()
+        client.get_all.side_effect = [rows, [dict(violationstatus='Open')],
+                                      [dict(complaint_id='123', complaint_status='Closed')]]
+        with patch.object(property_api, '_get_client', return_value=client), patch.object(property_api.time, 'sleep'):
+            data, error = property_api.get_hpd_data_for_bbl('3012980066')
+        self.assertIsNone(error)
+        self.assertEqual([call.args[0] for call in client.get_all.call_args_list],
+                         ['hpd_registrations', 'hpd_violations', 'hpd_complaints'])
+        self.assertEqual(refresh.source_fields('hpd', data),
+                         dict(hpd_total_violations=1, hpd_open_violations=1,
+                              hpd_total_complaints=1, hpd_open_complaints=0))
+        self.assertEqual(latest_hpd_registration(rows[:1]), rows[0])
+
     def test_rpad_latest_year_final_roll_wins_and_keeps_its_period(self):
         client = Mock()
         client.get_columns.return_value = {'year', 'period'}

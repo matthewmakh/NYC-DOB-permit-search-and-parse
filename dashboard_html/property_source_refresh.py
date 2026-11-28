@@ -64,6 +64,9 @@ def source_fields(source, data):
         return fields
     if source == 'rpad':
         return {key: data.get(key) for key in RPAD_FIELDS}
+    if data.get('hpd_registration_ambiguous'):
+        return {key: data[key] for key in ('hpd_open_violations', 'hpd_total_violations',
+                                           'hpd_open_complaints', 'hpd_total_complaints')}
     return {key: data.get(key) for key in HPD_FIELDS}
 
 
@@ -95,6 +98,7 @@ def refresh_property_sources(conn, building_id, bbl, sources=None, force=False,
                 data, error = fetchers[source](bbl)
                 if error:
                     raise RuntimeError(error)
+                ambiguous_registration = (data or {}).get('hpd_registration_ambiguous')
                 fields = source_fields(source, data)
                 with conn.cursor(cursor_factory=psycopg2.extensions.cursor) as cur:
                     before = capture_source_snapshot(cur, building_id, source)
@@ -102,7 +106,8 @@ def refresh_property_sources(conn, building_id, bbl, sources=None, force=False,
                                 + ' WHERE id=%s', [
                                     psycopg2.extras.Json(value) if key == 'hpd_owner_contacts' else value
                                     for key, value in fields.items()] + [building_id])
-                    record_source_snapshot(cur, building_id, source, before)
+                    if not ambiguous_registration:
+                        record_source_snapshot(cur, building_id, source, before)
                     cur.execute("""INSERT INTO building_source_refresh
                         (building_id,source,attempted_at,checked_at,next_attempt_at,error,owner_dates_version)
                         VALUES (%s,%s,NOW(),NOW(),NOW() + %s * INTERVAL '1 day',NULL,%s)
@@ -112,6 +117,8 @@ def refresh_property_sources(conn, building_id, bbl, sources=None, force=False,
                         (building_id, source, SOURCE_DAYS[source], SOURCE_VERSIONS[source]))
                 conn.commit()
                 report[source] = 'updated' if data else 'no source record'
+                if ambiguous_registration:
+                    report[source] = 'counts updated; multiple undated registrations, prior ownership retained'
             except Exception as exc:
                 conn.rollback()
                 with conn.cursor(cursor_factory=psycopg2.extensions.cursor) as cur:

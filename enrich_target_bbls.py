@@ -126,7 +126,7 @@ def main():
         if not building['owner_name_hpd']:
             try:
                 hpd_data, _ = get_hpd_data_for_bbl(bbl)
-                if hpd_data:
+                if hpd_data and not hpd_data.get('hpd_registration_ambiguous'):
                     updates['owner_name_hpd'] = hpd_data.get('owner_name')
                     updates['hpd_open_violations'] = hpd_data.get('open_violations')
                     updates['hpd_total_violations'] = hpd_data.get('total_violations')
