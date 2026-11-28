@@ -620,7 +620,7 @@ def main():
     cur.execute(f"""
         SELECT id, bbl, bin, building_sqft
         FROM buildings
-        WHERE bbl IS NOT NULL
+        WHERE bbl ~ '^[1-5][0-9]{{9}}$'
         AND (signals_enrichment_version < {SIGNALS_ENRICHMENT_VERSION}
              OR NULLIF(signals_last_error, '') IS NOT NULL
              OR signals_last_enriched IS NULL
@@ -655,7 +655,7 @@ def main():
     cur.execute(f"""
         SELECT COUNT(*)
         FROM buildings
-        WHERE bbl IS NOT NULL
+        WHERE bbl ~ '^[1-5][0-9]{{9}}$'
         AND (signals_enrichment_version < {SIGNALS_ENRICHMENT_VERSION}
              OR NULLIF(signals_last_error, '') IS NOT NULL
              OR signals_last_enriched IS NULL

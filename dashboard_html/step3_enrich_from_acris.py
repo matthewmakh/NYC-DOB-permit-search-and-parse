@@ -22,8 +22,6 @@ Fixes vs. the previous version:
 
 import os
 import sys
-import time
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import date, datetime, timedelta
 from threading import Lock, local
 
@@ -31,6 +29,7 @@ import psycopg2
 import psycopg2.extras
 from dotenv import load_dotenv
 
+from enrichment_batch import run_checkpointed_batch
 from socrata_client import (
     SocrataClient, SocrataError, bbl_parts, soql_quote,
     load_party_roles, party_role, is_deed, is_ownership_party,
@@ -743,7 +742,8 @@ def _process_acris_building(building):
     building_id = building['id']
     try:
         conn = psycopg2.connect(
-            DATABASE_URL, cursor_factory=psycopg2.extras.RealDictCursor)
+            DATABASE_URL, connect_timeout=10, options='-c statement_timeout=120000',
+            cursor_factory=psycopg2.extras.RealDictCursor)
         count = enrich_building_from_acris(
             conn, building_id, building['bbl'])
         return {
@@ -769,7 +769,8 @@ def _process_acris_building(building):
 
 
 def enrich_buildings_from_acris():
-    conn = psycopg2.connect(DATABASE_URL, cursor_factory=psycopg2.extras.RealDictCursor)
+    conn = psycopg2.connect(DATABASE_URL, connect_timeout=10, options='-c statement_timeout=120000',
+            cursor_factory=psycopg2.extras.RealDictCursor)
     cur = conn.cursor()
 
     print("Step 3: ACRIS Enrichment (batched, role-correct)")
@@ -784,7 +785,7 @@ def enrich_buildings_from_acris():
     cur.execute(f"""
         SELECT id, bbl, address, current_owner_name
         FROM buildings
-        WHERE bbl IS NOT NULL
+        WHERE bbl ~ '^[1-5][0-9]{{9}}$'
         AND (acris_last_enriched IS NULL
              OR NULLIF(acris_last_error, '') IS NOT NULL
              OR acris_last_enriched < NOW() - INTERVAL '30 days'
@@ -808,57 +809,34 @@ def enrich_buildings_from_acris():
     cur.close()
     conn.close()
 
-    enriched = no_data = failed = completed = transaction_count = 0
-    started = time.time()
-    work = iter(buildings)
+    enriched = no_data = transaction_count = 0
 
-    with ThreadPoolExecutor(max_workers=ACRIS_MAX_WORKERS) as pool:
-        pending = set()
-        max_in_flight = ACRIS_MAX_WORKERS * 4
+    def process(building, retry):
+        nonlocal enriched, no_data, transaction_count
+        result = _process_acris_building(building)
+        with _print_lock:
+            if result['status'] == 'failed':
+                print(f"   ❌ BBL {result['bbl']}: {result['error']}")
+                return False
+            if result['status'] == 'enriched':
+                enriched += 1
+            else:
+                no_data += 1
+            transaction_count += result['count']
+        return True
 
-        def fill_window():
-            while len(pending) < max_in_flight:
-                try:
-                    building = next(work)
-                except StopIteration:
-                    break
-                pending.add(pool.submit(_process_acris_building, building))
-
-        fill_window()
-        while pending:
-            done, pending = wait(pending, return_when=FIRST_COMPLETED)
-            for future in done:
-                result = future.result()
-                completed += 1
-                transaction_count += result['count']
-                if result['status'] == 'enriched':
-                    enriched += 1
-                elif result['status'] == 'no_data':
-                    no_data += 1
-                else:
-                    failed += 1
-                    with _print_lock:
-                        print(f"   ❌ BBL {result['bbl']}: {result['error']}")
-
-                if (completed % ACRIS_PROGRESS_EVERY == 0
-                        or completed == len(buildings)):
-                    elapsed = max(time.time() - started, 0.001)
-                    rate = completed / elapsed
-                    remaining = len(buildings) - completed
-                    eta_hours = remaining / rate / 3600 if rate else 0
-                    with _print_lock:
-                        print(
-                            f"   Progress {completed:,}/{len(buildings):,} · "
-                            f"{rate:.2f} buildings/s · ETA {eta_hours:.1f}h · "
-                            f"failures {failed:,}")
-            fill_window()
+    batch = run_checkpointed_batch(
+        buildings, process, workers=ACRIS_MAX_WORKERS, label='ACRIS refresh',
+        progress_every=ACRIS_PROGRESS_EVERY)
+    failed = batch.failed
 
     print("\n" + "=" * 70)
     print("✅ ACRIS Enrichment Pass Complete")
     print(f"   Enriched: {enriched} · No data: {no_data} · "
           f"Failed: {failed} · Transactions: {transaction_count}")
 
-    conn = psycopg2.connect(DATABASE_URL, cursor_factory=psycopg2.extras.RealDictCursor)
+    conn = psycopg2.connect(DATABASE_URL, connect_timeout=10, options='-c statement_timeout=120000',
+            cursor_factory=psycopg2.extras.RealDictCursor)
     cur = conn.cursor()
     cur.execute("""
         SELECT COUNT(*) AS total,
@@ -874,7 +852,7 @@ def enrich_buildings_from_acris():
     cur.execute(f"""
         SELECT COUNT(*) AS remaining
         FROM buildings
-        WHERE bbl IS NOT NULL
+        WHERE bbl ~ '^[1-5][0-9]{{9}}$'
         AND (acris_last_enriched IS NULL
              OR NULLIF(acris_last_error, '') IS NOT NULL
              OR acris_last_enriched < NOW() - INTERVAL '30 days'

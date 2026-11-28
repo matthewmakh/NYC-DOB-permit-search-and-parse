@@ -2,11 +2,13 @@
 import os
 os.environ.setdefault('DATABASE_URL', 'postgresql://unused@localhost:1/unused')
 
+import re
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
 import _pipeline_path  # noqa: F401
 import enrichment_batch as batch
+import step3_enrich_from_acris as acris
 import property_source_refresh as properties
 import run_enrichment_pipeline as pipeline
 import step6_enrich_signals as signals
@@ -128,6 +130,34 @@ class SignalWriteTests(unittest.TestCase):
 
 
 class EntryPointTests(unittest.TestCase):
+    def assert_parcel_filter(self, sql):
+        pattern = re.search(r"WHERE bbl ~ '([^']+)'", sql).group(1)
+        self.assertIsNone(re.search(pattern, '0000000000'))
+        self.assertIsNone(re.search(pattern, '301298006'))
+        self.assertIsNotNone(re.search(pattern, '3012980066'))
+
+    def test_acris_entry_point_defers_unstarted_buildings_at_budget(self):
+        conn = MagicMock()
+        cur = conn.cursor.return_value
+        cur.fetchall.return_value = [dict(id=i, bbl='3012980066') for i in range(3)]
+        cur.fetchone.side_effect = [None, {'remaining': 2}]
+        clock = [0]
+
+        def process(building):
+            clock[0] = 99
+            return dict(status='enriched', count=1)
+
+        with patch.dict(os.environ, ENRICHMENT_BATCH_SECONDS='100'), \
+                patch.object(acris, 'ACRIS_MAX_WORKERS', 1), \
+                patch.object(acris, 'table_has_column', return_value=False), \
+                patch.object(acris.psycopg2, 'connect', return_value=conn), \
+                patch.object(batch.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(acris, '_process_acris_building', side_effect=process) as worker:
+            acris.enrich_buildings_from_acris()
+        worker.assert_called_once_with(cur.fetchall.return_value[0])
+        for query in (cur.execute.call_args_list[0], cur.execute.call_args_list[-1]):
+            self.assert_parcel_filter(query.args[0])
+
     def test_pipeline_soft_budget_is_below_custom_hard_timeout(self):
         with patch.dict(os.environ, PIPELINE_STEP_TIMEOUT_SECONDS='200', ENRICHMENT_BATCH_SECONDS='999'), \
                 patch.object(pipeline.subprocess, 'run', return_value=Mock(returncode=0)) as run:
@@ -152,6 +182,8 @@ class EntryPointTests(unittest.TestCase):
                 patch.object(signals, 'run_checkpointed_batch', return_value=batch.BatchResult(0, 1, 0)):
             with self.assertRaises(SystemExit) as exc:
                 signals.main()
+        for query in conn.cursor.return_value.execute.call_args_list[-2:]:
+            self.assert_parcel_filter(query.args[0])
         self.assertEqual(exc.exception.code, 1)
 
 

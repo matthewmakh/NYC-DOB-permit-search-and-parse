@@ -93,7 +93,7 @@ def derive_bbl_from_permit(block, lot, permit_no=None, borough=None):
     bbl = f"{borough_code}{block_padded}{lot_padded}"
     
     # Final validation: BBL must be exactly 10 digits
-    if len(bbl) != 10 or not bbl.isdigit():
+    if len(bbl) != 10 or not bbl.isascii() or not bbl.isdigit():
         print(f"⚠️ Generated invalid BBL: {bbl} (from block={block}, lot={lot}, permit={permit_no})")
         return None
     
@@ -156,7 +156,7 @@ def link_permits_to_buildings():
             p.lot,
             p.bin
         FROM permits p
-        WHERE p.bbl IS NOT NULL
+        WHERE p.bbl ~ '^[1-5][0-9]{9}$'
         AND NOT EXISTS (
             SELECT 1 FROM buildings b WHERE b.bbl = p.bbl
         )
@@ -207,7 +207,7 @@ def link_permits_to_buildings():
             UPDATE permits p
             SET building_id = b.id
             FROM buildings b
-            WHERE p.bbl = b.bbl
+            WHERE p.bbl = b.bbl AND p.bbl ~ '^[1-5][0-9]{9}$'
               AND p.building_id IS DISTINCT FROM b.id
         """)
         linked_by_id = cur.rowcount
